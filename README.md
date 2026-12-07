@@ -49,6 +49,16 @@ With these links, it's possible to create QR codes for each headphone aux mix an
 ![QR Code Example](./screenshots/qr-code-example.jpeg)
 
 
+### Self-hosting
+
+Pushes to `main` build the web app (`.github/workflows/web-release.yml`) and publish it as a rolling release asset, `web-latest`:
+
+```
+https://github.com/ChristopherJohnston/MOTU-AVB-Controller-App/releases/download/web-latest/motu-control-web.tar.gz
+```
+
+Extract it into any static web server. The app polls the MOTU datastore from the browser, so when it is served over HTTPS the `deviceUrl` must also be HTTPS or same-origin (a browser blocks `https://` pages calling `http://` devices). A simple approach is to have the web server proxy a path such as `/motu/` to the interface and use `https://your-host/motu/datastore` as the `deviceUrl`.
+
 # Resources
 
 * [Create QR codes to link to specific pages](https://qr.io/?gad_source=1&gclid=Cj0KCQjw2ou2BhCCARIsANAwM2Foj3xuU22vQvYHm1j5nSIhCL1I0NzoNgpxReLyFZ1YOOXrvMoR7ysaAubkEALw_wcB)
