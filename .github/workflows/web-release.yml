@@ -1,0 +1,42 @@
+name: Build web release
+
+# Builds the Flutter web app and publishes it as a rolling GitHub release asset
+# (web-latest), so it can be self-hosted without Firebase Hosting.
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build_and_publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      - run: flutter build web --release
+
+      - name: Package build
+        run: tar -czf motu-control-web.tar.gz -C build/web .
+
+      - name: Publish rolling release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view web-latest >/dev/null 2>&1 || \
+            gh release create web-latest \
+              --title "Web build (latest)" \
+              --notes "Rolling build of the web app from main." \
+              --target "$GITHUB_SHA"
+          gh release upload web-latest motu-control-web.tar.gz --clobber
+          gh release edit web-latest --notes "Built from ${GITHUB_SHA} on $(date -u +%Y-%m-%dT%H:%M:%SZ)"
