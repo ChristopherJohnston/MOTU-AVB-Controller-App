@@ -1,7 +1,7 @@
 name: Build web release
 
 # Builds the Flutter web app and publishes it as a rolling GitHub release asset
-# (web-latest), so it can be self-hosted without Firebase Hosting.
+# (web-latest), so it can be self-hosted.
 on:
   push:
     branches:
