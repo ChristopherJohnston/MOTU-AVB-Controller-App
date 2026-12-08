@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:motu_control/api/channel_state.dart';
@@ -37,6 +39,33 @@ void main() {
       expect(raw['mix/chan/$i/config/format'], isNot('2:1'));
     }
     expect(inputs.values.every((n) => !n.endsWith(' L')), isTrue);
+  });
+
+  group('short links', () {
+    final base = Uri.parse('https://h/#/aux/0?s=rig');
+
+    test('load settings/<name>.json next to the app', () async {
+      final json = jsonEncode(InputSettings.defaults().toJson());
+      Uri? asked;
+      final client = MockClient((request) async {
+        asked = request.url;
+        return http.Response(json, 200);
+      });
+      final s = await fetchNamedSettings('rig', base, client: client);
+      expect(asked.toString(), 'https://h/settings/rig.json');
+      expect(s.auxList, InputSettings.defaults().auxList);
+      // Saved the same way as a long link's settings.
+      expect(InputSettings.fromBase64(s.base64EncodedString!).toJson(),
+          s.toJson());
+    });
+
+    test('report a missing file and refuse odd names', () async {
+      final client = MockClient((_) async => http.Response('no', 404));
+      await expectLater(fetchNamedSettings('rig', base, client: client),
+          throwsA(contains('HTTP 404')));
+      await expectLater(fetchNamedSettings('../x', base, client: client),
+          throwsFormatException);
+    });
   });
 
   group('SettingsScreen', () {
@@ -84,6 +113,19 @@ void main() {
           },
           groupInputList: {},
         );
+
+    testWidgets('offers a short link and the JSON beside the full link',
+        (tester) async {
+      await pump(tester, prefs: savedPrefs(small()));
+      expect(tester.widget<SelectableText>(find.byKey(const Key('short'))).data,
+          'https://h/#/aux/0?s=rig');
+      await tester.enterText(find.byKey(const Key('shortName')), 'vox');
+      await tester.pump();
+      expect(tester.widget<SelectableText>(find.byKey(const Key('short'))).data,
+          'https://h/#/aux/0?s=vox');
+      // The full link is still there.
+      expect(exported(tester).auxList, [0]);
+    });
 
     testWidgets('connects and offers the mixes by name', (tester) async {
       await pump(tester, prefs: savedPrefs(small()));

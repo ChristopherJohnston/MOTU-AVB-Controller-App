@@ -1,5 +1,6 @@
 import 'package:motu_control/api/channel_state.dart';
 import 'dart:convert';
+import 'package:http/http.dart' as http;
 
 // In Touch console, fader visibility is stored in browser local storage
 // at touch-console_faderVisibility
@@ -134,4 +135,31 @@ class InputSettings {
     final json = jsonDecode(utf8.decode(base64Decode(base64EncodedString)));
     return InputSettings.fromJson(base64EncodedString, json);
   }
+}
+
+/// Names allowed in a short link, which are also file names on the server.
+final _shortName = RegExp(r'^[A-Za-z0-9_-]+$');
+
+///
+/// Load the settings a short link names, i.e. `settings/<name>.json` next to
+/// the app. [base] is where the app is served from.
+///
+Future<InputSettings> fetchNamedSettings(
+  String name,
+  Uri base, {
+  http.Client? client,
+}) async {
+  if (!_shortName.hasMatch(name)) {
+    throw FormatException('"$name" is not a valid settings name');
+  }
+  final uri = base.removeFragment().resolve('settings/$name.json');
+  final response = await (client?.get(uri) ?? http.get(uri))
+      .timeout(const Duration(seconds: 10));
+  if (response.statusCode != 200) {
+    throw 'settings/$name.json: HTTP ${response.statusCode}';
+  }
+  final settings = InputSettings.fromJson(
+      '', jsonDecode(response.body) as Map<String, dynamic>);
+  settings.base64EncodedString = settings.toBase64();
+  return settings;
 }

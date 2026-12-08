@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:motu_control/utils/constants.dart';
 import 'package:motu_control/utils/screen.dart';
+import 'package:motu_control/utils/logging.dart';
 import 'package:motu_control/utils/settings.dart';
 import 'package:motu_control/api/datastore.dart';
 import 'package:motu_control/api/channel_state.dart';
@@ -38,6 +39,7 @@ final _router = GoRouter(
 
         String? deviceUrl = state.uri.queryParameters["deviceUrl"];
         String? settings = state.uri.queryParameters["settings"];
+        String? settingsName = state.uri.queryParameters["s"];
 
         InputSettings? settingsObj =
             (settings != null) ? InputSettings.fromBase64(settings) : null;
@@ -47,6 +49,7 @@ final _router = GoRouter(
           channel: channel,
           deviceUrl: deviceUrl ?? settingsObj?.deviceUrl,
           settings: settingsObj,
+          settingsName: settingsName,
         );
       },
     ),
@@ -93,12 +96,16 @@ class MainPage extends StatefulWidget {
   final String? deviceUrl;
   final InputSettings? settings;
 
+  /// A short link's settings file name, e.g. `rig` for settings/rig.json.
+  final String? settingsName;
+
   const MainPage({
     super.key,
     this.screen = Screen.mixer,
     this.channel = 0,
     this.deviceUrl,
     this.settings,
+    this.settingsName,
   });
 
   @override
@@ -125,8 +132,18 @@ class _MainPageState extends State<MainPage> {
 
     getSharedPreferences().then(
       (prefs) async {
-        InputSettings? settingsObj;
-        if (widget.settings == null) {
+        InputSettings? linked = widget.settings;
+        if (linked == null && widget.settingsName != null) {
+          try {
+            linked = await fetchNamedSettings(widget.settingsName!, Uri.base);
+          } catch (e) {
+            // Fall back to whatever this browser already has saved.
+            logger.w("Could not load settings '${widget.settingsName}': $e");
+          }
+        }
+
+        InputSettings settingsObj;
+        if (linked == null) {
           // Try to get settings string from shared preferences
           String? settingsStr = prefs.getString('settings');
           settingsObj = (settingsStr != null)
@@ -134,24 +151,24 @@ class _MainPageState extends State<MainPage> {
               : InputSettings.defaults();
         } else {
           // Settings was in querystring - Write to shared preferences
-          prefs.setString('settings', widget.settings!.base64EncodedString!);
-          settingsObj = widget.settings;
+          prefs.setString('settings', linked.base64EncodedString!);
+          settingsObj = linked;
         }
 
-        if (widget.deviceUrl != null || settingsObj?.deviceUrl != null) {
+        if (widget.deviceUrl != null || settingsObj.deviceUrl != null) {
           // device url was in querystring or settings. Write to shared preferences
-          String apiBaseUrl = widget.deviceUrl ?? settingsObj!.deviceUrl!;
+          String apiBaseUrl = widget.deviceUrl ?? settingsObj.deviceUrl!;
           prefs.setString('apiBaseUrl', apiBaseUrl);
-          createPollingInstance(apiBaseUrl, settingsObj!);
+          createPollingInstance(apiBaseUrl, settingsObj);
         } else {
           // Try to get device url from shared preferences, otherwise show chooser
           if (prefs.getString('apiBaseUrl') == null) {
+            if (!mounted) return;
             await showServerChooser(context, prefs).then((value) {
-              createPollingInstance(
-                  prefs.getString('apiBaseUrl'), settingsObj!);
+              createPollingInstance(prefs.getString('apiBaseUrl'), settingsObj);
             });
           } else {
-            createPollingInstance(prefs.getString('apiBaseUrl'), settingsObj!);
+            createPollingInstance(prefs.getString('apiBaseUrl'), settingsObj);
           }
         }
       },
