@@ -90,7 +90,7 @@ class MainScaffold extends StatelessWidget {
                       },
                     ),
                   )
-                : const Placeholder(),
+                : const SizedBox.shrink(),
             ListTile(
               leading: const Icon(kMixerIcon),
               title: const Text('Mixer'),
@@ -124,6 +124,14 @@ class MainScaffold extends StatelessWidget {
               },
             ),
             const Divider(),
+            ListTile(
+              leading: const Icon(Icons.settings),
+              title: const Text('Settings'),
+              onTap: () {
+                Navigator.pop(context);
+                context.go('/settings');
+              },
+            ),
             // ListTile(
             //   leading: const Icon(Icons.connect_without_contact),
             //   title: const Text('Connect API'),
