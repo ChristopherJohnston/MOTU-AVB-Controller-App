@@ -1,21 +1,43 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
+import 'package:http/http.dart' as http;
 import 'package:motu_control/api/channel_state.dart';
+import 'package:motu_control/api/datastore.dart';
+import 'package:motu_control/api/datastore_api.dart';
 import 'package:motu_control/components/main_scaffold.dart';
 import 'package:motu_control/utils/screen.dart';
 import 'package:motu_control/utils/settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Reads the device's datastore once, to get the names to pick from.
+typedef DatastoreLoader = Future<Datastore> Function(String url);
+
+Future<Datastore> loadDatastoreOnce(String url) async {
+  final response = await http
+      .get(Uri.parse('$url?client=${MotuDatastoreApi.getClientId()}'))
+      .timeout(const Duration(seconds: 15));
+  if (response.statusCode != 200) {
+    throw 'the device answered HTTP ${response.statusCode}';
+  }
+  return Datastore()..updateValues(jsonDecode(response.body));
+}
+
 ///
-/// View and edit the saved settings, and export them as a link that applies
-/// the same settings in another browser.
+/// Pick the mixes and the channels in them from what the device has, and
+/// export the choices as a link that applies them in another browser.
 ///
 class SettingsScreen extends StatefulWidget {
   /// The address the exported link points at. Defaults to this page's own.
   final String? baseUrl;
+  final DatastoreLoader loader;
 
-  const SettingsScreen({super.key, this.baseUrl});
+  const SettingsScreen({
+    super.key,
+    this.baseUrl,
+    this.loader = loadDatastoreOnce,
+  });
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -23,8 +45,16 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   SharedPreferences? _prefs;
-  final _controllers = <String, TextEditingController>{};
-  InputSettings _initial = InputSettings.defaults();
+  final _device = TextEditingController();
+  final _json = TextEditingController();
+  InputSettings _s = InputSettings.defaults();
+
+  bool _loading = false;
+  String? _status;
+  String? _jsonError;
+  Map<int, String> _inputs = {};
+  Map<int, String> _auxes = {};
+  Map<int, String> _groups = {};
 
   @override
   void initState() {
@@ -35,218 +65,430 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (saved != null) {
         try {
           settings = InputSettings.fromBase64(saved);
-        } catch (_) {}
+        } catch (_) {
+          // Unreadable settings: start again from the defaults.
+        }
       }
       setState(() {
         _prefs = prefs;
-        _initial = settings;
-        _text('device').text =
+        _s = settings;
+        _device.text =
             prefs.getString('apiBaseUrl') ?? settings.deviceUrl ?? '';
       });
+      _syncJson();
+      if (_device.text.isNotEmpty) _connect();
     });
   }
 
   @override
   void dispose() {
-    for (final c in _controllers.values) {
-      c.dispose();
-    }
+    _device.dispose();
+    _json.dispose();
     super.dispose();
   }
 
-  /// The saved value of a field, which is what it starts out showing.
-  List<int> _savedValue(String key) {
-    final aux = RegExp(r'^aux(\d+)\.(chan|group)$').firstMatch(key);
-    if (aux != null) {
-      final type = aux[2] == 'chan' ? ChannelType.chan : ChannelType.group;
-      return _initial.auxInputList[type]?[int.parse(aux[1]!)] ?? [];
+  Future<void> _connect() async {
+    final url = _device.text.trim();
+    if (url.isEmpty) return;
+    setState(() {
+      _loading = true;
+      _status = null;
+    });
+    try {
+      final ds = await widget.loader(url);
+      if (!mounted) return;
+      setState(() {
+        _inputs = ds.listInputs();
+        _auxes = ds.listMixes(ChannelType.aux);
+        _groups = ds.listMixes(ChannelType.group);
+        _status = 'Connected: ${_inputs.length} channels, '
+            '${_auxes.length} aux mixes, ${_groups.length} groups';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _inputs = {};
+        _auxes = {};
+        _groups = {};
+        _status = 'Could not read the device ($e). '
+            'Showing numbers instead of names.';
+      });
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
-    final group = RegExp(r'^group(\d+)\.chan$').firstMatch(key);
-    if (group != null) {
-      return _initial.groupInputList[int.parse(group[1]!)] ?? [];
-    }
-    return switch (key) {
-      'auxList' => _initial.auxList,
-      'groupList' => _initial.groupList,
-      _ => [],
-    };
   }
 
-  TextEditingController _text(String key) {
-    return _controllers.putIfAbsent(
-      key,
-      () => TextEditingController(text: formatRanges(_savedValue(key))),
-    );
+  //
+  // Choices. Without a device to ask, offer whatever the settings mention.
+  //
+
+  Map<int, String> _options(Map<int, String> fromDevice, Iterable<int> used) {
+    if (fromDevice.isNotEmpty) return fromDevice;
+    final numbers = used.toSet().toList()..sort();
+    return {for (final n in numbers) n: ''};
   }
 
-  List<int> _list(String key) => parseRanges(_text(key).text);
+  Map<int, String> get _inputOptions => _options(_inputs, [
+        ..._s.auxInputList[ChannelType.chan]!.values.expand((e) => e),
+        ..._s.groupInputList.values.expand((e) => e),
+      ]);
+  Map<int, String> get _auxOptions => _options(_auxes, _s.auxList);
+  Map<int, String> get _groupOptions => _options(_groups, [
+        ..._s.groupList,
+        ..._s.auxInputList[ChannelType.group]!.values.expand((e) => e),
+      ]);
 
-  /// The settings as currently typed. Throws a [FormatException] naming the
-  /// first field that does not parse.
-  InputSettings _collect() {
-    List<int> field(String key, String label) {
-      try {
-        return _list(key);
-      } on FormatException catch (e) {
-        throw FormatException('$label: ${e.message}');
-      }
-    }
+  String _label(int index, String name) =>
+      name.isEmpty ? '$index' : '$index  $name';
 
-    final auxes = field('auxList', 'Aux mixes');
-    final groups = field('groupList', 'Group mixes');
+  List<int> _toggled(List<int> list, int value, bool on) {
+    final set = {...list};
+    on ? set.add(value) : set.remove(value);
+    return set.toList()..sort();
+  }
+
+  void _change(VoidCallback edit) {
+    setState(edit);
+    _syncJson();
+  }
+
+  void _toggleAux(int aux, bool on) => _change(() {
+        final chans = _s.auxInputList[ChannelType.chan]!;
+        final groups = _s.auxInputList[ChannelType.group]!;
+        if (on) {
+          // A new mix starts out like the first one, which is usually close.
+          final like = _s.auxList.isEmpty ? null : _s.auxList.first;
+          chans[aux] = [...?chans[like]];
+          groups[aux] = [...?groups[like]];
+        } else {
+          chans.remove(aux);
+          groups.remove(aux);
+        }
+        _s.auxList = _toggled(_s.auxList, aux, on);
+      });
+
+  void _toggleGroup(int group, bool on) => _change(() {
+        if (on) {
+          _s.groupInputList[group] = [];
+        } else {
+          _s.groupInputList.remove(group);
+        }
+        _s.groupList = _toggled(_s.groupList, group, on);
+      });
+
+  void _setAux(ChannelType type, int aux, List<int> value) =>
+      _change(() => _s.auxInputList[type]![aux] = value);
+
+  void _setGroup(int group, List<int> value) =>
+      _change(() => _s.groupInputList[group] = value);
+
+  //
+  // Export and save
+  //
+
+  InputSettings get _current {
+    final url = _device.text.trim();
     return InputSettings(
-      deviceUrl: _text('device').text.trim(),
-      auxList: auxes,
-      groupList: groups,
-      auxInputList: {
-        ChannelType.chan: {
-          for (final a in auxes) a: field('aux$a.chan', 'Aux $a channels'),
-        },
-        ChannelType.group: {
-          for (final a in auxes) a: field('aux$a.group', 'Aux $a groups'),
-        },
-      },
-      groupInputList: {
-        for (final g in groups) g: field('group$g.chan', 'Group $g channels'),
-      },
+      deviceUrl: url.isEmpty ? null : url,
+      auxList: _s.auxList,
+      groupList: _s.groupList,
+      auxInputList: _s.auxInputList,
+      groupInputList: _s.groupInputList,
     );
   }
 
-  String _link(InputSettings s) {
+  String get _link {
     final base = widget.baseUrl ?? Uri.base.removeFragment().toString();
-    final aux = s.auxList.isNotEmpty ? s.auxList.first : 0;
-    return '$base#/${Screen.aux.name}/$aux?settings=${s.toBase64()}';
+    final aux = _s.auxList.isNotEmpty ? _s.auxList.first : 0;
+    return '$base#/${Screen.aux.name}/$aux?settings=${_current.toBase64()}';
   }
 
-  Future<void> _save(InputSettings s) async {
+  void _syncJson() {
+    _json.text = const JsonEncoder.withIndent('  ').convert(_current.toJson());
+    _jsonError = null;
+  }
+
+  void _applyJson() {
+    try {
+      final parsed = InputSettings.fromJson(
+          '', jsonDecode(_json.text) as Map<String, dynamic>);
+      // Mixes listed without channel lists still need somewhere to put them.
+      for (final type in [ChannelType.chan, ChannelType.group]) {
+        parsed.auxInputList.putIfAbsent(type, () => {});
+        for (final aux in parsed.auxList) {
+          parsed.auxInputList[type]!.putIfAbsent(aux, () => []);
+        }
+      }
+      for (final g in parsed.groupList) {
+        parsed.groupInputList.putIfAbsent(g, () => []);
+      }
+      setState(() {
+        _s = parsed;
+        if (parsed.deviceUrl != null) _device.text = parsed.deviceUrl!;
+        _jsonError = null;
+      });
+      _syncJson();
+    } catch (e) {
+      setState(() => _jsonError = 'Not valid settings: $e');
+    }
+  }
+
+  Future<void> _save() async {
+    final settings = _current;
     final prefs = _prefs!;
-    await prefs.setString('settings', s.toBase64());
-    if (s.deviceUrl != null && s.deviceUrl!.isNotEmpty) {
-      await prefs.setString('apiBaseUrl', s.deviceUrl!);
+    await prefs.setString('settings', settings.toBase64());
+    if (settings.deviceUrl != null) {
+      await prefs.setString('apiBaseUrl', settings.deviceUrl!);
     }
     if (!mounted) return;
     context.go('/${Screen.mixer.name}/0');
   }
 
-  Widget _field(String key, String label, {String? hint}) {
-    String? error;
-    try {
-      _list(key);
-    } on FormatException catch (e) {
-      error = e.message;
-    }
+  //
+  // Widgets
+  //
+
+  Widget _heading(String text) => Padding(
+        padding: const EdgeInsets.only(top: 20, bottom: 8),
+        child: Text(text, style: Theme.of(context).textTheme.titleLarge),
+      );
+
+  /// A wrap of chips, one per option, ticked when selected.
+  Widget _chips(String keyPrefix, Map<int, String> options, List<int> selected,
+      void Function(List<int>) onChanged) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        for (final entry in options.entries)
+          FilterChip(
+            key: Key('$keyPrefix.${entry.key}'),
+            label: Text(_label(entry.key, entry.value)),
+            selected: selected.contains(entry.key),
+            onSelected: (on) => onChanged(_toggled(selected, entry.key, on)),
+          ),
+      ],
+    );
+  }
+
+  Widget _quickButtons(String keyPrefix, Map<int, String> options,
+      void Function(List<int>) onChanged) {
+    return Row(children: [
+      TextButton(
+        key: Key('$keyPrefix.all'),
+        onPressed: () => onChanged(options.keys.toList()..sort()),
+        child: const Text('All'),
+      ),
+      TextButton(
+        key: Key('$keyPrefix.none'),
+        onPressed: () => onChanged([]),
+        child: const Text('None'),
+      ),
+    ]);
+  }
+
+  Widget _picker(String keyPrefix, String title, Map<int, String> options,
+      List<int> selected, void Function(List<int>) onChanged) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: TextField(
-        key: Key(key),
-        controller: _text(key),
-        decoration: InputDecoration(
-          labelText: label,
-          hintText: hint ?? 'e.g. 0-15,27,34-44',
-          errorText: error,
-          border: const OutlineInputBorder(),
-        ),
-        onChanged: (_) => setState(() {}),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Text(title, style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(width: 8),
+            _quickButtons(keyPrefix, options, onChanged),
+          ]),
+          _chips(keyPrefix, options, selected, onChanged),
+        ],
       ),
     );
   }
 
-  Widget _heading(String text) => Padding(
-        padding: const EdgeInsets.only(top: 16, bottom: 8),
-        child: Text(text, style: Theme.of(context).textTheme.titleLarge),
+  Widget _mixList({
+    required String keyPrefix,
+    required String title,
+    required Map<int, String> options,
+    required List<int> selected,
+    required void Function(int, bool) onToggle,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _heading(title),
+        for (final entry in options.entries)
+          CheckboxListTile(
+            key: Key('$keyPrefix.${entry.key}'),
+            dense: true,
+            controlAffinity: ListTileControlAffinity.leading,
+            title: Text(_label(entry.key, entry.value)),
+            value: selected.contains(entry.key),
+            onChanged: (on) => onToggle(entry.key, on ?? false),
+          ),
+      ],
+    );
+  }
+
+  Widget _mixSettings(String title, List<Widget> pickers) => Card(
+        child: ExpansionTile(
+          title: Text(title),
+          childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          expandedCrossAxisAlignment: CrossAxisAlignment.start,
+          children: pickers,
+        ),
       );
 
   @override
   Widget build(BuildContext context) {
     if (_prefs == null) {
       return const MainScaffold(
+          title: Text('Settings'),
           body: Center(child: CircularProgressIndicator()));
     }
 
-    InputSettings? current;
-    String? problem;
-    try {
-      current = _collect();
-    } on FormatException catch (e) {
-      problem = e.message;
-    }
-
-    // The per-mix fields follow whatever mixes are listed above them.
-    List<int> listOrEmpty(String key) {
-      try {
-        return _list(key);
-      } on FormatException {
-        return [];
-      }
-    }
-
-    final auxes = listOrEmpty('auxList');
-    final groups = listOrEmpty('groupList');
-
-    final link = current != null ? _link(current) : null;
+    final inputs = _inputOptions;
+    final auxes = _auxOptions;
+    final groups = _groupOptions;
+    final canSave = _s.auxList.isNotEmpty || _s.groupList.isNotEmpty;
 
     return MainScaffold(
       title: const Text('Settings'),
       body: ListView(
         children: [
           _heading('Device'),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: TextField(
-              key: const Key('device'),
-              controller: _text('device'),
-              decoration: const InputDecoration(
-                labelText: 'MOTU datastore URL',
-                border: OutlineInputBorder(),
+          Row(children: [
+            Expanded(
+              child: TextField(
+                key: const Key('device'),
+                controller: _device,
+                decoration: const InputDecoration(
+                  labelText: 'MOTU datastore URL',
+                  border: OutlineInputBorder(),
+                ),
+                onSubmitted: (_) => _connect(),
               ),
-              onChanged: (_) => setState(() {}),
             ),
+            const SizedBox(width: 12),
+            ElevatedButton(
+              key: const Key('connect'),
+              onPressed: _loading ? null : _connect,
+              child: const Text('Connect'),
+            ),
+          ]),
+          if (_loading) const LinearProgressIndicator(),
+          if (_status != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(_status!, key: const Key('status')),
+            ),
+          _mixList(
+            keyPrefix: 'auxMix',
+            title: 'Headphone (aux) mixes',
+            options: auxes,
+            selected: _s.auxList,
+            onToggle: _toggleAux,
           ),
-          _heading('Mixes'),
-          _field('auxList', 'Aux mixes', hint: 'e.g. 0,2,4'),
-          _field('groupList', 'Group mixes', hint: 'e.g. 0'),
-          for (final a in auxes) ...[
-            _heading('Aux $a'),
-            _field('aux$a.chan', 'Channels'),
-            _field('aux$a.group', 'Groups'),
-          ],
-          for (final g in groups) ...[
-            _heading('Group $g'),
-            _field('group$g.chan', 'Channels'),
-          ],
+          _mixList(
+            keyPrefix: 'groupMix',
+            title: 'Group mixes',
+            options: groups,
+            selected: _s.groupList,
+            onToggle: _toggleGroup,
+          ),
+          if (_s.auxList.isNotEmpty || _s.groupList.isNotEmpty)
+            _heading('What each mix contains'),
+          for (final a in _s.auxList)
+            _mixSettings('Aux $a  ${auxes[a] ?? ''}', [
+              _picker(
+                  'aux$a.chan',
+                  'Channels',
+                  inputs,
+                  _s.auxInputList[ChannelType.chan]![a] ?? [],
+                  (v) => _setAux(ChannelType.chan, a, v)),
+              _picker(
+                  'aux$a.group',
+                  'Groups',
+                  groups,
+                  _s.auxInputList[ChannelType.group]![a] ?? [],
+                  (v) => _setAux(ChannelType.group, a, v)),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  key: Key('aux$a.copy'),
+                  icon: const Icon(Icons.copy_all),
+                  label: const Text('Use for every aux mix'),
+                  onPressed: () => _change(() {
+                    for (final other in _s.auxList) {
+                      for (final type in [
+                        ChannelType.chan,
+                        ChannelType.group
+                      ]) {
+                        _s.auxInputList[type]![other] = [
+                          ...?_s.auxInputList[type]![a]
+                        ];
+                      }
+                    }
+                  }),
+                ),
+              ),
+            ]),
+          for (final g in _s.groupList)
+            _mixSettings('Group $g  ${groups[g] ?? ''}', [
+              _picker('group$g.chan', 'Channels', inputs,
+                  _s.groupInputList[g] ?? [], (v) => _setGroup(g, v)),
+            ]),
           _heading('Share'),
-          if (problem != null)
-            Text(problem,
-                style: TextStyle(color: Theme.of(context).colorScheme.error))
-          else ...[
-            const Text(
-                'Opening this link on another device applies these settings there.'),
-            const SizedBox(height: 8),
-            SelectableText(link!, key: const Key('link')),
-          ],
+          const Text(
+              'Opening this link on another device applies these settings there.'),
+          const SizedBox(height: 8),
+          SelectableText(_link, key: const Key('link')),
           const SizedBox(height: 16),
-          Row(
+          Row(children: [
+            ElevatedButton.icon(
+              key: const Key('copy'),
+              icon: const Icon(Icons.copy),
+              label: const Text('Copy link'),
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: _link));
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(const SnackBar(content: Text('Link copied')));
+              },
+            ),
+            const SizedBox(width: 12),
+            ElevatedButton.icon(
+              key: const Key('save'),
+              icon: const Icon(Icons.save),
+              label: const Text('Save'),
+              onPressed: canSave ? _save : null,
+            ),
+          ]),
+          const SizedBox(height: 16),
+          ExpansionTile(
+            title: const Text('Advanced: edit as JSON'),
+            childrenPadding: const EdgeInsets.only(bottom: 8),
             children: [
-              ElevatedButton.icon(
-                key: const Key('copy'),
-                icon: const Icon(Icons.copy),
-                label: const Text('Copy link'),
-                onPressed: link == null
-                    ? null
-                    : () async {
-                        await Clipboard.setData(ClipboardData(text: link));
-                        if (!context.mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Link copied')));
-                      },
+              TextField(
+                key: const Key('json'),
+                controller: _json,
+                maxLines: 12,
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                decoration: InputDecoration(
+                  border: const OutlineInputBorder(),
+                  errorText: _jsonError,
+                ),
               ),
-              const SizedBox(width: 12),
-              ElevatedButton.icon(
-                key: const Key('save'),
-                icon: const Icon(Icons.save),
-                label: const Text('Save'),
-                onPressed: current == null ? null : () => _save(current!),
-              ),
+              Row(children: [
+                TextButton(
+                  key: const Key('json.apply'),
+                  onPressed: _applyJson,
+                  child: const Text('Apply JSON'),
+                ),
+                TextButton(
+                  onPressed: () => setState(_syncJson),
+                  child: const Text('Reset to selections'),
+                ),
+              ]),
             ],
           ),
           const SizedBox(height: 24),
