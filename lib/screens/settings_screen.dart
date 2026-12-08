@@ -47,6 +47,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   SharedPreferences? _prefs;
   final _device = TextEditingController();
   final _json = TextEditingController();
+  final _shortName = TextEditingController(text: 'rig');
   InputSettings _s = InputSettings.defaults();
 
   bool _loading = false;
@@ -84,6 +85,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void dispose() {
     _device.dispose();
     _json.dispose();
+    _shortName.dispose();
     super.dispose();
   }
 
@@ -201,6 +203,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final base = widget.baseUrl ?? Uri.base.removeFragment().toString();
     final aux = _s.auxList.isNotEmpty ? _s.auxList.first : 0;
     return '$base#/${Screen.aux.name}/$aux?settings=${_current.toBase64()}';
+  }
+
+  /// The short form, which needs `settings/<name>.json` on the server.
+  String get _shortLink {
+    final base = widget.baseUrl ?? Uri.base.removeFragment().toString();
+    final aux = _s.auxList.isNotEmpty ? _s.auxList.first : 0;
+    return '$base#/${Screen.aux.name}/$aux?s=${_shortName.text.trim()}';
+  }
+
+  Future<void> _copy(String text, String message) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _syncJson() {
@@ -438,8 +454,49 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _s.groupInputList[g] ?? [], (v) => _setGroup(g, v)),
             ]),
           _heading('Share'),
-          const Text(
-              'Opening this link on another device applies these settings there.'),
+          const Text('Short link, for QR codes and labels. It loads '
+              'settings/<name>.json from the server, so that file has to '
+              'contain these settings: use Copy JSON and add it to the '
+              'Ansible role.'),
+          const SizedBox(height: 8),
+          Row(children: [
+            SizedBox(
+              width: 160,
+              child: TextField(
+                key: const Key('shortName'),
+                controller: _shortName,
+                decoration: const InputDecoration(
+                  labelText: 'Settings name',
+                  border: OutlineInputBorder(),
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+                child: SelectableText(_shortLink, key: const Key('short'))),
+          ]),
+          const SizedBox(height: 8),
+          Row(children: [
+            ElevatedButton.icon(
+              key: const Key('copyShort'),
+              icon: const Icon(Icons.copy),
+              label: const Text('Copy short link'),
+              onPressed: () => _copy(_shortLink, 'Short link copied'),
+            ),
+            const SizedBox(width: 12),
+            ElevatedButton.icon(
+              key: const Key('copyJson'),
+              icon: const Icon(Icons.data_object),
+              label: const Text('Copy JSON'),
+              onPressed: () => _copy(
+                  const JsonEncoder.withIndent('  ').convert(_current.toJson()),
+                  'Settings JSON copied'),
+            ),
+          ]),
+          const SizedBox(height: 16),
+          const Text('Full link, which carries the settings in the link '
+              'itself and needs nothing on the server:'),
           const SizedBox(height: 8),
           SelectableText(_link, key: const Key('link')),
           const SizedBox(height: 16),
@@ -447,13 +504,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ElevatedButton.icon(
               key: const Key('copy'),
               icon: const Icon(Icons.copy),
-              label: const Text('Copy link'),
-              onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: _link));
-                if (!context.mounted) return;
-                ScaffoldMessenger.of(context)
-                    .showSnackBar(const SnackBar(content: Text('Link copied')));
-              },
+              label: const Text('Copy full link'),
+              onPressed: () => _copy(_link, 'Link copied'),
             ),
             const SizedBox(width: 12),
             ElevatedButton.icon(
