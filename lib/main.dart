@@ -10,6 +10,7 @@ import 'package:motu_control/screens/channel_screen.dart';
 import 'package:motu_control/screens/send_screen.dart';
 import 'package:motu_control/screens/error_screen.dart';
 import 'package:motu_control/screens/mixer_screen.dart';
+import 'package:motu_control/screens/settings_screen.dart';
 import 'package:motu_control/screens/waiting_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:go_router/go_router.dart';
@@ -24,6 +25,10 @@ final int clientId = MotuDatastoreApi.getClientId();
 final _router = GoRouter(
   initialLocation: "/mixer/0",
   routes: [
+    GoRoute(
+      path: "/settings",
+      builder: (context, state) => const SettingsScreen(),
+    ),
     GoRoute(
       path: "/:page/:channel",
       builder: (context, state) {
