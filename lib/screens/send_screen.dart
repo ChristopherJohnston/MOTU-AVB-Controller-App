@@ -76,14 +76,26 @@ class SendScreen extends StatelessWidget {
     List<Widget> children;
     List<Widget> faders = [];
 
-    // Add Channels
+    // The mix being shown. The right-hand side of a stereo pair has no mix
+    // of its own, so fall back to its left-hand side.
+    final ChannelState? output = state.outputStates[sendType]?[channel] ??
+        state.outputStates[sendType]?[channel - 1];
+    if (output == null) {
+      return Center(child: Text('There is no ${sendType.name} $channel'));
+    }
+
+    // Add Channels. The lists of channels come from the settings, which can
+    // name a channel this mixer does not have (or the right-hand side of a
+    // stereo pair), so those are skipped rather than failing the page.
     for (int inputIndex
-        in state.sendInputList[sendType]![ChannelType.chan]![channel]!) {
+        in state.sendInputList[sendType]?[ChannelType.chan]?[channel] ?? []) {
+      final ChannelState? input = state.allInputChannelStates[inputIndex];
+      if (input == null) continue;
       faders.add(
         ChannelSend(
-          state: state.allInputChannelStates[inputIndex]!,
+          state: input,
           valueChanged: datastoreApiInstance.setDouble,
-          output: state.outputStates[sendType]![channel]!,
+          output: output,
           channelClicked: (ChannelType inputChannelType, int channelNumber) {
             context.go('/${inputChannelType.name}/$channelNumber');
           },
@@ -93,12 +105,15 @@ class SendScreen extends StatelessWidget {
 
     // Add Groups
     for (int inputIndex
-        in state.sendInputList[sendType]![ChannelType.group]![channel]!) {
+        in state.sendInputList[sendType]?[ChannelType.group]?[channel] ?? []) {
+      final ChannelState? input =
+          state.outputStates[ChannelType.group]?[inputIndex];
+      if (input == null) continue;
       faders.add(
         ChannelSend(
-          state: state.outputStates[ChannelType.group]![inputIndex]!,
+          state: input,
           valueChanged: datastoreApiInstance.setDouble,
-          output: state.outputStates[sendType]![channel]!,
+          output: output,
           channelClicked: (ChannelType inputChannelType, int channelNumber) {
             context.go('/${inputChannelType.name}/$channelNumber');
           },
@@ -107,12 +122,13 @@ class SendScreen extends StatelessWidget {
     }
 
     // Add Reverb
-    if (sendType == ChannelType.aux) {
+    final ChannelState? reverb = state.outputStates[ChannelType.reverb]?[0];
+    if (sendType == ChannelType.aux && reverb != null) {
       faders.add(
         ChannelSend(
-          state: state.outputStates[ChannelType.reverb]![0]!,
+          state: reverb,
           valueChanged: datastoreApiInstance.setDouble,
-          output: state.outputStates[sendType]![channel]!,
+          output: output,
           channelClicked: (ChannelType inputChannelType, int channelNumber) {
             context.go('/${inputChannelType.name}/$channelNumber');
           },
@@ -146,7 +162,7 @@ class SendScreen extends StatelessWidget {
     // mix/aux/<index>/matrix/mute
     //mix/aux/<index>/matrix/fader
     faders.add(Channel(
-      state: state.outputStates[sendType]![channel]!,
+      state: output,
       toggleBoolean: datastoreApiInstance.toggleBoolean,
       valueChanged: datastoreApiInstance.setDouble,
     ));
