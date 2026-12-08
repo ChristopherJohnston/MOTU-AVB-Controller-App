@@ -89,6 +89,47 @@ class Datastore {
     return channels;
   }
 
+  ///
+  /// The channels of the "Mix In" bank (the left side of stereo pairs only)
+  /// with the names the console shows for them.
+  ///
+  Map<int, String> listInputs() {
+    return {
+      for (final i in getChannelList("obank", "Mix In"))
+        i: ChannelState(
+          index: i,
+          type: ChannelType.chan,
+          name: getOutputChannelName("Mix In", i),
+          channelValues: ChannelValues.empty,
+          format: _getChannelFormat(ChannelType.chan, i),
+        ).name,
+    };
+  }
+
+  ///
+  /// The aux or group mixes with their names, skipping the right side of
+  /// stereo mixes.
+  ///
+  Map<int, String> listMixes(ChannelType type) {
+    final bankName = inputBankMap[type]!;
+    final bank = _getBankNumber("ibank", bankName);
+    final count = bank == null ? null : _data["ext/ibank/$bank/userCh"];
+    if (count is! num) return {};
+    final mixes = <int, String>{};
+    for (int i = 0; i < count; i++) {
+      final format = _getChannelFormat(type, i);
+      if (format[0] == 2 && format[1] != 0) continue;
+      mixes[i] = ChannelState(
+        index: i,
+        type: type,
+        name: getInputChannelName(bankName, i),
+        channelValues: ChannelValues.empty,
+        format: format,
+      ).name;
+    }
+    return mixes;
+  }
+
   Map<ChannelType, String> inputBankMap = {
     ChannelType.aux: "Mix Aux",
     ChannelType.group: "Mix Group",

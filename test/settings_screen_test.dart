@@ -1,144 +1,203 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:motu_control/api/channel_state.dart';
+import 'package:motu_control/api/datastore.dart';
 import 'package:motu_control/screens/settings_screen.dart';
 import 'package:motu_control/utils/settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+Datastore rig() {
+  final raw = jsonDecode(File('test/fixtures/rig.json').readAsStringSync())
+      as Map<String, dynamic>;
+  return Datastore()..updateValues(raw);
+}
+
 void main() {
-  group('ranges', () {
-    test('parse ranges and single numbers in order without repeats', () {
-      expect(parseRanges('0-3, 7,2,10-11'), [0, 1, 2, 3, 7, 10, 11]);
-      expect(parseRanges(''), isEmpty);
-    });
-
-    test('reject text that is not a range', () {
-      for (final bad in ['a', '3-', '5-2', '1-2-3', '-4']) {
-        expect(() => parseRanges(bad), throwsFormatException, reason: bad);
-      }
-    });
-
-    test('format collapses runs of three or more', () {
-      expect(formatRanges([0, 1, 2, 3, 7, 10, 11, 12, 20, 21]),
-          '0-3,7,10-12,20,21');
-      expect(formatRanges([]), '');
-    });
+  test('settings round trip through the settings string', () {
+    final s = InputSettings.defaults()..deviceUrl = 'https://x/datastore';
+    final back = InputSettings.fromBase64(s.toBase64());
+    expect(back.toJson(), s.toJson());
+    expect(back.deviceUrl, 'https://x/datastore');
+    expect(back.auxInputList[ChannelType.group]![2], [0]);
   });
 
-  group('InputSettings', () {
-    test('round trips through the settings string', () {
-      final s = InputSettings.defaults()..deviceUrl = 'https://x/datastore';
-      final back = InputSettings.fromBase64(s.toBase64());
-      expect(back.toJson(), s.toJson());
-      expect(back.deviceUrl, 'https://x/datastore');
-      expect(back.auxInputList[ChannelType.group]![2], [0]);
-    });
+  test('the datastore lists mixes and inputs by name, left sides only', () {
+    final ds = rig();
+    final inputs = ds.listInputs();
+    final auxes = ds.listMixes(ChannelType.aux);
+    expect(inputs, isNotEmpty);
+    expect(auxes, isNotEmpty);
+    // The right side of a stereo channel is never offered.
+    final raw = jsonDecode(File('test/fixtures/rig.json').readAsStringSync())
+        as Map<String, dynamic>;
+    for (final i in inputs.keys) {
+      expect(raw['mix/chan/$i/config/format'], isNot('2:1'));
+    }
+    expect(inputs.values.every((n) => !n.endsWith(' L')), isTrue);
   });
 
   group('SettingsScreen', () {
-    Future<GoRouter> pump(WidgetTester tester) async {
-      tester.view.physicalSize = const Size(1200, 4000);
+    Future<void> pump(
+      WidgetTester tester, {
+      DatastoreLoader? loader,
+      Map<String, Object> prefs = const {},
+    }) async {
+      SharedPreferences.setMockInitialValues(prefs);
+      tester.view.physicalSize = const Size(1200, 6000);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       final router = GoRouter(routes: [
         GoRoute(
           path: '/',
-          builder: (c, _) => const SettingsScreen(baseUrl: 'https://h/'),
+          builder: (c, _) => SettingsScreen(
+            baseUrl: 'https://h/',
+            loader: loader ?? (_) async => rig(),
+          ),
         ),
         GoRoute(path: '/mixer/0', builder: (c, _) => const Text('mixer')),
       ]);
       await tester.pumpWidget(MaterialApp.router(routerConfig: router));
       await tester.pumpAndSettle();
-      return router;
     }
 
     InputSettings exported(WidgetTester tester) {
       final link = tester.widget<SelectableText>(find.byKey(const Key('link')));
-      final b64 = link.data!.split('settings=').last;
-      return InputSettings.fromBase64(b64);
+      return InputSettings.fromBase64(link.data!.split('settings=').last);
     }
 
-    testWidgets('shows saved settings and exports an edited link',
-        (tester) async {
-      final saved = InputSettings.defaults()
-        ..auxList = [0, 2]
-        ..groupList = [0];
-      saved.auxInputList = {
-        ChannelType.chan: {
-          0: [0, 1, 2, 3],
-          2: [5],
-        },
-        ChannelType.group: {
-          0: [0],
-          2: [0],
-        },
-      };
-      saved.groupInputList = {
-        0: [16, 17]
-      };
-      SharedPreferences.setMockInitialValues({
-        'settings': saved.toBase64(),
-        'apiBaseUrl': 'https://h/motu/datastore',
-      });
-      await pump(tester);
+    Map<String, Object> savedPrefs(InputSettings s) => {
+          'settings': s.toBase64(),
+          'apiBaseUrl': 'https://h/motu/datastore',
+        };
 
-      String text(String key) =>
-          tester.widget<TextField>(find.byKey(Key(key))).controller!.text;
-      expect(text('device'), 'https://h/motu/datastore');
-      expect(text('aux0.chan'), '0-3');
-      expect(text('aux2.chan'), '5');
+    InputSettings small() => InputSettings(
+          auxList: [0],
+          groupList: [],
+          auxInputList: {
+            ChannelType.chan: {
+              0: [0, 1]
+            },
+            ChannelType.group: {0: []},
+          },
+          groupInputList: {},
+        );
 
-      await tester.enterText(find.byKey(const Key('aux0.chan')), '0-15,27');
-      await tester.pump();
-      final out = exported(tester);
-      expect(out.auxInputList[ChannelType.chan]![0],
-          [...List.generate(16, (i) => i), 27]);
-      expect(out.deviceUrl, 'https://h/motu/datastore');
-      final link = tester.widget<SelectableText>(find.byKey(const Key('link')));
-      expect(link.data, startsWith('https://h/#/aux/0?settings='));
+    testWidgets('connects and offers the mixes by name', (tester) async {
+      await pump(tester, prefs: savedPrefs(small()));
+      expect(find.byKey(const Key('status')), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('status'))).data,
+          startsWith('Connected'));
+      final aux = rig().listMixes(ChannelType.aux);
+      final first = aux.entries.first;
+      expect(find.textContaining(first.value), findsWidgets);
+      final box = tester
+          .widget<CheckboxListTile>(find.byKey(Key('auxMix.${first.key}')));
+      expect(box.value, isTrue);
     });
 
-    testWidgets('adding a mix adds its fields; bad input blocks saving',
+    testWidgets('ticking channels changes the exported link', (tester) async {
+      await pump(tester, prefs: savedPrefs(small()));
+      await tester.tap(find.textContaining('Aux 0').first);
+      await tester.pumpAndSettle();
+
+      final chip = find.byKey(const Key('aux0.chan.6'));
+      expect(tester.widget<FilterChip>(chip).selected, isFalse);
+      await tester.tap(chip);
+      await tester.pump();
+      expect(exported(tester).auxInputList[ChannelType.chan]![0], [0, 1, 6]);
+      expect(exported(tester).deviceUrl, 'https://h/motu/datastore');
+
+      await tester.tap(find.byKey(const Key('aux0.chan.0')));
+      await tester.pump();
+      expect(exported(tester).auxInputList[ChannelType.chan]![0], [1, 6]);
+
+      await tester.tap(find.byKey(const Key('aux0.chan.none')));
+      await tester.pump();
+      expect(exported(tester).auxInputList[ChannelType.chan]![0], isEmpty);
+    });
+
+    testWidgets('adding a mix copies the first one; removing drops it',
         (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      await pump(tester);
+      await pump(tester, prefs: savedPrefs(small()));
+      final aux = rig().listMixes(ChannelType.aux).keys.toList();
+      final other = aux.firstWhere((a) => a != 0);
 
+      await tester.tap(find.byKey(Key('auxMix.$other')));
+      await tester.pump();
+      var out = exported(tester);
+      expect(out.auxList, [0, other]..sort());
+      expect(out.auxInputList[ChannelType.chan]![other], [0, 1]);
+
+      await tester.tap(find.byKey(Key('auxMix.$other')));
+      await tester.pump();
+      out = exported(tester);
+      expect(out.auxList, [0]);
+      expect(out.auxInputList[ChannelType.chan]!.containsKey(other), isFalse);
+    });
+
+    testWidgets('a device that cannot be read falls back to numbers',
+        (tester) async {
+      await pump(
+        tester,
+        loader: (_) async => throw 'no route',
+        prefs: savedPrefs(small()),
+      );
+      expect(tester.widget<Text>(find.byKey(const Key('status'))).data,
+          contains('Could not read the device'));
+      await tester.tap(find.textContaining('Aux 0').first);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('aux0.chan.1')), findsOneWidget);
+    });
+
+    testWidgets('the JSON editor applies valid settings and rejects bad ones',
+        (tester) async {
+      await pump(tester, prefs: savedPrefs(small()));
+      await tester.tap(find.text('Advanced: edit as JSON'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(const Key('json')), '{"nope": 1}');
+      await tester.tap(find.byKey(const Key('json.apply')));
+      await tester.pump();
+      expect(find.textContaining('Not valid settings'), findsOneWidget);
+      expect(exported(tester).auxList, [0]);
+
+      final next = InputSettings(
+        auxList: [2],
+        groupList: [0],
+        auxInputList: {
+          ChannelType.chan: {
+            2: [4, 5]
+          },
+          ChannelType.group: {
+            2: [0]
+          },
+        },
+        groupInputList: {
+          0: [16]
+        },
+      );
       await tester.enterText(
-          find.byKey(const Key('auxList')), '0,2,4,6,8,10,12,14');
+          find.byKey(const Key('json')), jsonEncode(next.toJson()));
+      await tester.tap(find.byKey(const Key('json.apply')));
       await tester.pump();
-      expect(find.byKey(const Key('aux14.chan')), findsOneWidget);
-
-      await tester.enterText(find.byKey(const Key('aux14.chan')), 'x');
-      await tester.pump();
-      expect(find.byKey(const Key('link')), findsNothing);
-      expect(
-          tester
-              .widget<ElevatedButton>(find.byKey(const Key('save')))
-              .onPressed,
-          isNull);
+      final out = exported(tester);
+      expect(out.auxList, [2]);
+      expect(out.groupInputList[0], [16]);
     });
 
     testWidgets('save stores the settings and device url then leaves',
         (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      await pump(tester);
-
-      await tester.enterText(find.byKey(const Key('device')), 'https://h/d');
-      await tester.enterText(find.byKey(const Key('auxList')), '1');
-      await tester.pump();
+      await pump(tester, prefs: savedPrefs(small()));
       await tester.tap(find.byKey(const Key('save')));
       await tester.pumpAndSettle();
 
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('apiBaseUrl'), 'https://h/d');
-      final s = InputSettings.fromBase64(prefs.getString('settings')!);
-      expect(s.auxList, [1]);
+      expect(prefs.getString('apiBaseUrl'), 'https://h/motu/datastore');
       expect(
-          jsonDecode(utf8.decode(base64Decode(prefs.getString('settings')!)))[
-              'deviceUrl'],
-          'https://h/d');
+          InputSettings.fromBase64(prefs.getString('settings')!).auxList, [0]);
       expect(find.text('mixer'), findsOneWidget);
     });
   });
