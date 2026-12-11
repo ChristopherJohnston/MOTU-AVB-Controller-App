@@ -31,6 +31,10 @@ A Live demo using the development server can be found [here](https://bit.ly/motu
 
 ![Group Page](./screenshots/group-page.png)
 
+### Level meters
+
+Each fader has a level meter up its right side: a channel's level through its send into the mix, a mix's own output next to its fader, and a bar for each side of a stereo channel, green to -18 dBFS, amber to -6 and red above, with a tick for the peak of the last second (red when it clips). They come from the interface's own meters (`GET /meters?meters=mix/level`, next to the datastore, polled about eight times a second), which MOTU does not document: how they work is written up in [the motu_server docs](https://github.com/ChristopherJohnston/motu_server/blob/main/docs/meters.md). The interface's meters are before the faders and sends, so the app multiplies them by the fader or send, as the MOTU Touch Console does. A device that does not serve them just has no meters.
+
 ### Preset Selection
 
 ![Preset Selection](./screenshots/preset-selection.png)

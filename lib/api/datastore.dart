@@ -8,6 +8,13 @@ class Datastore {
 
   Datastore() : _data = {};
 
+  /// The raw value at a path, if there is one.
+  dynamic value(String path) => _data[path];
+
+  /// The bank number for a bank name, e.g. `bankNumber("ibank", "Mix Main")`.
+  int? bankNumber(String bankType, String bankName) =>
+      _getBankNumber(bankType, bankName);
+
   void updateValue(path, value) {
     _data[path] = value;
   }

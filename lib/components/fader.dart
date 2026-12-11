@@ -58,9 +58,13 @@ class Fader extends StatelessWidget {
   final double value; // 0-4
   final Function(double)? valueChanged;
 
+  /// A meter drawn up the right of the fader, as tall as the fader.
+  final Widget? meter;
+
   Fader({
     this.value = 1.0,
     this.valueChanged,
+    this.meter,
     FaderStyle? style,
     super.key,
   }) {
@@ -116,9 +120,16 @@ class Fader extends StatelessWidget {
         children: [
           SizedBox(
             height: style.sliderHeight,
-            child: RotatedBox(
-              quarterTurns: 3,
-              child: slider,
+            child: Stack(
+              children: [
+                RotatedBox(
+                  quarterTurns: 3,
+                  child: slider,
+                ),
+                // the fader's thumb is centred: the meter is clear of it
+                if (meter != null)
+                  Positioned(right: 8, top: 0, bottom: 0, child: meter!),
+              ],
             ),
           ),
 

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:motu_control/components/fader.dart';
+import 'package:motu_control/components/meter_bar.dart';
 import 'package:motu_control/components/panner.dart';
 import 'package:motu_control/components/icon_toggle_button.dart';
 import 'package:motu_control/utils/db_slider_utils.dart';
@@ -84,6 +85,12 @@ class ChannelSend extends StatelessWidget {
         Fader(
           value: sendValue,
           style: kFaderStyles[output.type]!,
+          // the level of the channel through its send into this mix
+          meter: MeterFor(
+            state: state,
+            gain: sendValue,
+            height: kFaderStyles[output.type]!.sliderHeight,
+          ),
           valueChanged: (value) => {
             valueChanged(
               state.type,
