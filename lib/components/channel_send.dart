@@ -85,10 +85,12 @@ class ChannelSend extends StatelessWidget {
         Fader(
           value: sendValue,
           style: kFaderStyles[output.type]!,
-          // the level of the channel through its send into this mix
+          // the level of the channel through its send into this mix, and its
+          // own fader unless the mix is pre-fader
           meter: MeterFor(
             state: state,
-            gain: sendValue,
+            gainFor: (meters) =>
+                meters.sendGain(state, output.type, output.index, sendValue),
             height: kFaderStyles[output.type]!.sliderHeight,
           ),
           valueChanged: (value) => {

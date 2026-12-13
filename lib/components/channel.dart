@@ -96,14 +96,12 @@ class Channel extends StatelessWidget {
               : state.channelValues.fader,
           style: kFaderStyles[output?.type ?? ChannelType.chan],
           // a channel's meter is before its fader and sends, so it goes through
-          // whichever this shows; an output (aux, group, main) is metered after its own fader
+          // whichever this shows; a bus's meter is before its own fader too
           meter: MeterFor(
             state: state,
             gain: (output != null)
                 ? state.outputValues[output!.type]![output!.index]!.send
-                : (state.type == ChannelType.chan
-                    ? state.channelValues.fader
-                    : 1.0),
+                : state.channelValues.fader,
             height: (kFaderStyles[output?.type ?? ChannelType.chan] ??
                     kDefaultFaderStyle)
                 .sliderHeight,
