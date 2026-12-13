@@ -17,13 +17,26 @@ class MetersScope extends InheritedWidget {
   bool updateShouldNotify(MetersScope oldWidget) => meters != oldWidget.meters;
 }
 
-/// How far up a meter a level is, 0 to 1, over [meterRangeDb] below full scale.
-const double meterRangeDb = 54;
+/// How far up a meter a level is, 0 to 1, scaled like the MOTU Touch Console's:
+/// linear in amplitude from silence to -36 dBFS (18% of the way up), then
+/// decibels up to +18.7 dBFS at the top, so 0 dBFS is about 72% up and the
+/// mixer's headroom above it shows.
+const double meterStartDb = -36;
+const double meterMaxDb = 12 * (18 / 32.4 + 1);
+const double meterStartOutput = 0.18;
 
 double meterPosition(double level) {
   if (level <= 0) return 0;
   final db = 20 * math.log(level) / math.ln10;
-  return ((db + meterRangeDb) / meterRangeDb).clamp(0.0, 1.0);
+  if (db <= meterStartDb) {
+    final start = math.pow(10, meterStartDb / 20) as double;
+    return meterStartOutput * level / start;
+  }
+  return (meterStartOutput +
+          (1 - meterStartOutput) *
+              (db - meterStartDb) /
+              (meterMaxDb - meterStartDb))
+      .clamp(0.0, 1.0);
 }
 
 ///
@@ -93,8 +106,7 @@ class _MeterPainter extends CustomPainter {
         canvas.drawRect(
           Rect.fromLTWH(left, size.height * (1 - peak), MeterBar.barWidth, 2),
           Paint()
-            ..color =
-                side.peak >= 0.999 ? const Color(0xFFE62828) : Colors.white,
+            ..color = side.peak >= 1.0 ? const Color(0xFFE62828) : Colors.white,
         );
       }
     }
@@ -111,6 +123,9 @@ class _MeterPainter extends CustomPainter {
 class MeterFor extends StatelessWidget {
   final ChannelState state;
   final double gain;
+
+  /// The gain from the meters, when it depends on the mixer's settings.
+  final double Function(MotuMetersApi meters)? gainFor;
   final double height;
 
   const MeterFor({
@@ -118,6 +133,7 @@ class MeterFor extends StatelessWidget {
     required this.state,
     required this.height,
     this.gain = 1.0,
+    this.gainFor,
   });
 
   @override
@@ -127,7 +143,8 @@ class MeterFor extends StatelessWidget {
     return ValueListenableBuilder<int>(
       valueListenable: meters.changes,
       builder: (context, _, __) {
-        final reading = meters.reading(state, gain: gain);
+        final reading =
+            meters.reading(state, gain: gainFor?.call(meters) ?? gain);
         return reading == null
             ? const SizedBox.shrink()
             : MeterBar(reading: reading, height: height);

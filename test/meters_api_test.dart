@@ -81,9 +81,7 @@ void main() {
     expect(api().reading(channel(ChannelType.chan, 0)), isNull);
   });
 
-  test(
-      'the first reply has the whole ring and the loudest is the level; after that the slot that changed is',
-      () {
+  test('a reply of frames lifts a meter to the loudest at once', () {
     final meters = api();
     meters.apply({
       'mix/level/0': slot({0: 100}),
@@ -91,30 +89,43 @@ void main() {
       'mix/level/2': slot({0: 300}),
     });
     expect(meters.reading(channel(ChannelType.chan, 0))!.level, 0.8);
-    // a new reading rewrites slot 0; nothing else changes
-    meters.apply({
-      'mix/level/0': slot({0: 200}),
-      'mix/level/1': slot({0: 800}),
-      'mix/level/2': slot({0: 300}),
-    });
-    for (var i = 0; i < 40; i++) {
-      meters.decay();
-    }
-    final side = meters.reading(channel(ChannelType.chan, 0))!.sides.single;
-    expect(side.level, closeTo(0.2, 1e-9)); // the bar has fallen to the newest
-    expect(side.peak, 0.8); // the tick holds the ring's loudest
   });
 
-  test('a reply with nothing rewritten leaves the levels as they were', () {
+  test(
+      'a meter falls by 0.6 for each frame, and the peak is held for 45 frames',
+      () {
     final meters = api();
     meters.apply({
-      'mix/level/0': slot({0: 500})
+      'mix/level/0': slot({0: 800})
     });
-    final before = meters.reading(channel(ChannelType.chan, 0))!.level;
+    // two silent frames in one reply: two steps of falling, as at any poll rate
     meters.apply({
-      'mix/level/0': slot({0: 500})
+      'mix/level/1': slot({0: 0}),
+      'mix/level/2': slot({0: 0}),
     });
-    expect(meters.reading(channel(ChannelType.chan, 0))!.level, before);
+    final side = meters.reading(channel(ChannelType.chan, 0))!.sides.single;
+    expect(side.level, closeTo(0.8 * 0.6 * 0.6, 1e-9));
+    expect(side.peak, 0.8); // held
+    // the hold is over after 45 frames, then the peak falls too
+    for (var i = 0; i < 50; i++) {
+      meters.apply({
+        'mix/level/3': slot({0: 0})
+      });
+    }
+    expect(meters.reading(channel(ChannelType.chan, 0))!.sides.single.peak,
+        lessThan(0.8));
+  });
+
+  test('a frame louder than the meter lifts it again', () {
+    final meters = api();
+    meters.apply({
+      'mix/level/0': slot({0: 800})
+    });
+    meters.apply({
+      'mix/level/1': slot({0: 0}),
+      'mix/level/2': slot({0: 500}),
+    });
+    expect(meters.reading(channel(ChannelType.chan, 0))!.level, 0.5);
   });
 
   test(

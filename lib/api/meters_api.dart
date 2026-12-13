@@ -12,14 +12,17 @@ import 'package:motu_control/utils/logging.dart';
 /// The interface's level meters, as far as is known (MOTU does not document
 /// them: see docs/meters.md in the motu_server repository).
 ///
-/// The interface answers `GET /meters?meters=mix/level` with fifteen keys,
-/// `mix/level/0` to `mix/level/14`, each an array of the mixer's levels
-/// (linear amplitude x 1000). They are a ring of the last second: each new
-/// reading rewrites one slot, so the slot that changed since the last poll is
-/// the newest, and the loudest of the ring is the peak hold. The entries are in
-/// the order of the mixer's own banks (Post FX channels, reverb, groups, main,
-/// aux, monitor). The levels are before the faders and sends, so a channel's
-/// meter through a send is its level times the send's gain.
+/// The interface answers `GET /meters?meters=mix/level` with keys
+/// `mix/level/N`, each a frame: an array of the mixer's levels (linear
+/// amplitude x 1000), written about every 64 ms into a ring of 15. A request
+/// that carries the last ETag in `If-None-Match` gets only the frames written
+/// since, oldest first (the last is the newest), so a meter takes a step for
+/// each frame, whatever the poll rate: it rises to a louder reading at once and
+/// falls by a fixed part for each frame, and a peak is held for a while first
+/// (as the MOTU Touch Console's meters are). The entries are in the order of
+/// the mixer's own banks (Post FX channels, reverb, groups, main, aux, monitor).
+/// The levels are before the faders and sends, and before a bus's own fader, so
+/// a meter through them is its level times their gains.
 ///
 class MeterSide {
   /// The level now, as linear amplitude (1.0 is full scale).
@@ -107,11 +110,20 @@ class MeterLayout {
 /// [changes] to redraw.
 ///
 class MotuMetersApi {
-  static const slotCount = 15;
   static const fullScale = 1000.0;
 
-  /// How much a level falls on each poll (about eight a second).
-  static const fall = 0.8;
+  /// The part of a level left after one frame of falling (the Touch Console's).
+  static const fall = 0.6;
+
+  /// How many frames a peak is held before it falls (about 2.9 seconds).
+  static const peakHoldFrames = 45;
+
+  /// A reading counts as clearly louder, so the hold starts again, by this much.
+  static const levelEpsilon = 0.01;
+  static const peakEpsilon = 0.003;
+
+  /// Below this a level is silence, so it does not fall for ever.
+  static const silence = 0.0005;
 
   final String? metersUrl;
   final Datastore Function() datastore;
@@ -120,9 +132,9 @@ class MotuMetersApi {
 
   final changes = ValueNotifier<int>(0);
 
-  final Map<int, List<double>> _ring = {};
-  List<double> _latest = const [];
-  List<double> _held = const [];
+  final List<_Tracker> _levels = [];
+  final List<_Tracker> _peaks = [];
+  String? _etag;
   Timer? _timer;
   bool _polling = false;
   bool _disposed = false;
@@ -146,11 +158,7 @@ class MotuMetersApi {
 
   void start() {
     if (metersUrl == null || _timer != null) return;
-    _timer = Timer.periodic(interval, (_) {
-      decay();
-      changes.value++;
-      poll();
-    });
+    _timer = Timer.periodic(interval, (_) => poll());
   }
 
   void dispose() {
@@ -165,81 +173,104 @@ class MotuMetersApi {
     if (url == null || _polling || _disposed) return;
     _polling = true;
     try {
-      final response =
-          await _client.get(Uri.parse(url)).timeout(const Duration(seconds: 3));
+      final headers = <String, String>{
+        if (_etag != null) 'If-None-Match': _etag!,
+      };
+      final response = await _client
+          .get(Uri.parse(url), headers: headers)
+          .timeout(const Duration(seconds: 3));
       if (response.statusCode != 200 || response.body.trim().isEmpty) return;
+      _etag = response.headers['etag'] ?? _etag;
       apply(jsonDecode(response.body) as Map<String, dynamic>);
     } catch (error) {
+      _etag =
+          null; // the interface's clock starts again when it is power cycled
       logger.d('MotuMetersApi.poll: $error');
     } finally {
       _polling = false;
     }
   }
 
-  /// Take a reply: the slots that arrived. A reply that changed one slot has a
-  /// new newest level; the first has the whole ring, and the loudest is used.
+  /// Take a reply: its `mix/level/N` keys are frames, oldest first (a map keeps
+  /// the order they were written in). The loudest reading in the reply lifts a
+  /// meter at once, and the other frames let it fall first; so a meter moves
+  /// the same at any poll rate.
   void apply(Map<String, dynamic> reply) {
-    final slots = <int, List<double>>{};
+    final frames = <List<double>>[];
     reply.forEach((key, value) {
-      final match = RegExp(r'^mix/level/(\d+)$').firstMatch(key);
-      if (match != null && value is List) {
-        slots[int.parse(match.group(1)!)] =
-            value.map((v) => (v as num).toDouble() / fullScale).toList();
+      if (RegExp(r'^mix/level/\d+$').hasMatch(key) && value is List) {
+        frames
+            .add(value.map((v) => (v as num).toDouble() / fullScale).toList());
       }
     });
-    if (slots.isEmpty) return;
+    if (frames.isEmpty) return;
 
-    final changed = slots.entries
-        .where((slot) => !listEquals(_ring[slot.key], slot.value))
-        .map((slot) => slot.key)
-        .toList();
-    _ring.addAll(slots);
-    // nothing was rewritten since the last poll: the levels are as they were
-    if (changed.isEmpty) return;
-    // the slot that was rewritten is the newest; with the first reply, or after
-    // a gap, several differ and the loudest of them is the best guess at now
-    final newest = changed;
-    final length = slots.values.first.length;
-    _latest = List<double>.generate(length, (i) {
-      var level = 0.0;
-      for (final key in newest) {
-        level = math.max(level, slots[key]![i]);
+    final entries = frames.first.length;
+    while (_levels.length < entries) {
+      _levels.add(_Tracker());
+      _peaks.add(_Tracker());
+    }
+    for (var i = 0; i < entries; i++) {
+      var loudest = 0.0;
+      for (final frame in frames) {
+        if (i < frame.length) loudest = math.max(loudest, frame[i]);
       }
-      return level;
-    });
-    _held = _held.length == _latest.length
-        ? List<double>.generate(length, (i) => math.max(_latest[i], _held[i]))
-        : List<double>.of(_latest);
+      for (var f = 1; f < frames.length; f++) {
+        _step(_levels[i], 0, 0, levelEpsilon);
+        _step(_peaks[i], 0, peakHoldFrames, peakEpsilon);
+      }
+      _step(_levels[i], loudest, 0, levelEpsilon);
+      _step(_peaks[i], loudest, peakHoldFrames, peakEpsilon);
+    }
     changes.value++;
   }
 
-  /// One step of fall for the levels that are held up.
-  void decay() {
-    _held = List<double>.generate(_held.length, (i) {
-      final fallen = math.max(_latest[i], _held[i] * fall);
-      return fallen < 1 / fullScale ? 0.0 : fallen;
-    });
-  }
-
-  double _peak(int entry) {
-    var peak = 0.0;
-    for (final slot in _ring.values) {
-      if (entry < slot.length) peak = math.max(peak, slot[entry]);
+  /// One frame of a meter reading [reading]: a louder reading lifts the level at
+  /// once (and starts the hold again if it is clearly louder); otherwise the
+  /// level falls, once any hold is over, but not below the reading.
+  static void _step(
+      _Tracker tracker, double reading, int holdFrames, double epsilon) {
+    if (reading > tracker.value + epsilon) tracker.hold = 0;
+    if (reading > tracker.value) {
+      tracker.value = reading;
+      return;
     }
-    return peak;
+    if (tracker.hold >= holdFrames) tracker.value *= fall;
+    tracker.value = math.max(tracker.value, reading);
+    if (tracker.value < silence) tracker.value = 0;
+    tracker.hold += 1;
   }
 
   /// The meter for a channel, through [gain] (its fader, or its send: the
   /// interface's meters are before them). Null when there are no meters yet.
   MeterReading? reading(ChannelState state, {double gain = 1.0}) {
-    if (_held.isEmpty) return null;
+    if (_levels.isEmpty) return null;
     final layout = MeterLayout.fromDatastore(datastore());
     final entries = layout.entries(state.type, state.index, state.isStereo);
     final sides = <MeterSide>[
       for (final entry in entries)
-        if (entry < _held.length)
-          MeterSide(_held[entry] * gain, _peak(entry) * gain),
+        if (entry < _levels.length)
+          MeterSide(
+            _levels[entry].value * gain,
+            math.max(_peaks[entry].value, _levels[entry].value) * gain,
+          ),
     ];
     return sides.isEmpty ? null : MeterReading(sides);
   }
+
+  /// The multiplier for a channel's meter through a send into [output] (an aux,
+  /// group, reverb or main): the send, and also the channel's own fader unless
+  /// that mix is pre-fader, as the Touch Console does it.
+  double sendGain(
+      ChannelState source, ChannelType type, int index, double send) {
+    final prefader =
+        datastore().value('mix/${type.name}/$index/matrix/prefader');
+    final preFader = prefader is num && prefader > 0;
+    return send * (preFader ? 1.0 : source.channelValues.fader);
+  }
+}
+
+class _Tracker {
+  double value = 0;
+  int hold = 0;
 }
