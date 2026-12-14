@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:motu_control/components/fader.dart';
+import 'package:motu_control/components/meter_bar.dart';
 import 'package:motu_control/components/icon_toggle_button.dart';
 import 'package:motu_control/components/panner.dart';
 import 'package:motu_control/utils/constants.dart';
@@ -94,6 +95,17 @@ class Channel extends StatelessWidget {
               ? state.outputValues[output!.type]![output!.index]!.send
               : state.channelValues.fader,
           style: kFaderStyles[output?.type ?? ChannelType.chan],
+          // a channel's meter is before its fader and sends, so it goes through
+          // whichever this shows; a bus's meter is before its own fader too
+          meter: MeterFor(
+            state: state,
+            gain: (output != null)
+                ? state.outputValues[output!.type]![output!.index]!.send
+                : state.channelValues.fader,
+            height: (kFaderStyles[output?.type ?? ChannelType.chan] ??
+                    kDefaultFaderStyle)
+                .sliderHeight,
+          ),
           valueChanged: (value) => {
             valueChanged(
               state.type,

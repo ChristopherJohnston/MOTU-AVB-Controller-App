@@ -7,6 +7,8 @@ import 'package:motu_control/api/datastore.dart';
 import 'package:motu_control/api/channel_state.dart';
 import 'package:motu_control/api/datastore_api.dart';
 import 'package:motu_control/api/mixer_state.dart';
+import 'package:motu_control/api/meters_api.dart';
+import 'package:motu_control/components/meter_bar.dart';
 import 'package:motu_control/screens/channel_screen.dart';
 import 'package:motu_control/screens/send_screen.dart';
 import 'package:motu_control/screens/error_screen.dart';
@@ -114,15 +116,23 @@ class MainPage extends StatefulWidget {
 
 class _MainPageState extends State<MainPage> {
   MotuDatastoreApi? datastoreApiInstance;
+  MotuMetersApi? metersApiInstance;
   InputSettings? settings;
 
   void createPollingInstance(String apiBaseUrl, InputSettings settingsObj) {
     setState(() {
       settings = settingsObj;
-      datastoreApiInstance = MotuDatastoreApi(
+      final api = MotuDatastoreApi(
         apiBaseUrl,
         clientId: clientId,
       );
+      datastoreApiInstance = api;
+      // the interface's level meters, polled next to the datastore
+      metersApiInstance?.dispose();
+      metersApiInstance = MotuMetersApi(
+        apiBaseUrl,
+        datastore: () => api.datastore,
+      )..start();
     });
   }
 
@@ -178,6 +188,7 @@ class _MainPageState extends State<MainPage> {
   @override
   void dispose() {
     datastoreApiInstance?.dispose();
+    metersApiInstance?.dispose();
     super.dispose();
   }
 
@@ -187,72 +198,75 @@ class _MainPageState extends State<MainPage> {
       return const WaitingScreen(message: "Waiting for server URL");
     }
 
-    return StreamBuilder<Datastore>(
-      stream: datastoreApiInstance!.stream,
-      builder: (
-        BuildContext context,
-        AsyncSnapshot<Datastore> snapshot,
-      ) {
-        if (snapshot.hasError) {
-          return ErrorScreen(snapshot);
-        } else {
-          switch (snapshot.connectionState) {
-            case ConnectionState.none:
-            case ConnectionState.waiting:
-            case ConnectionState.done:
-              return const WaitingScreen();
-            case ConnectionState.active:
-              {
-                // Generate the mixer state from the datastore.
-                // This will be passed down to the widgets.
-                MixerState mixerState = MixerState.fromDatastore(
-                  datastore: snapshot.data!,
-                  auxInputList: settings!.auxInputList,
-                  groupInputList: settings!.groupInputList,
-                  groupList: settings!.groupList,
-                  auxList: settings!.auxList,
-                );
+    return MetersScope(
+      meters: metersApiInstance,
+      child: StreamBuilder<Datastore>(
+        stream: datastoreApiInstance!.stream,
+        builder: (
+          BuildContext context,
+          AsyncSnapshot<Datastore> snapshot,
+        ) {
+          if (snapshot.hasError) {
+            return ErrorScreen(snapshot);
+          } else {
+            switch (snapshot.connectionState) {
+              case ConnectionState.none:
+              case ConnectionState.waiting:
+              case ConnectionState.done:
+                return const WaitingScreen();
+              case ConnectionState.active:
+                {
+                  // Generate the mixer state from the datastore.
+                  // This will be passed down to the widgets.
+                  MixerState mixerState = MixerState.fromDatastore(
+                    datastore: snapshot.data!,
+                    auxInputList: settings!.auxInputList,
+                    groupInputList: settings!.groupInputList,
+                    groupList: settings!.groupList,
+                    auxList: settings!.auxList,
+                  );
 
-                switch (widget.screen) {
-                  case Screen.chan:
-                    return ChannelScreen(
-                      index: widget.channel,
-                      state: mixerState,
-                      datastoreApiInstance: datastoreApiInstance!,
-                    );
-                  case Screen.aux:
-                    return SendScreen(
-                      sendType: ChannelType.aux,
-                      channel: widget.channel,
-                      state: mixerState,
-                      datastoreApiInstance: datastoreApiInstance!,
-                    );
-                  case Screen.group:
-                    return SendScreen(
-                      sendType: ChannelType.group,
-                      headerIcon: kGroupIcon,
-                      channel: widget.channel,
-                      state: mixerState,
-                      datastoreApiInstance: datastoreApiInstance!,
-                    );
-                  case Screen.reverb:
-                    return SendScreen(
-                      sendType: ChannelType.reverb,
-                      headerIcon: kReverbIcon,
-                      channel: widget.channel,
-                      state: mixerState,
-                      datastoreApiInstance: datastoreApiInstance!,
-                    );
-                  default:
-                    return MixerScreen(
-                      state: mixerState,
-                      datastoreApiInstance: datastoreApiInstance!,
-                    );
+                  switch (widget.screen) {
+                    case Screen.chan:
+                      return ChannelScreen(
+                        index: widget.channel,
+                        state: mixerState,
+                        datastoreApiInstance: datastoreApiInstance!,
+                      );
+                    case Screen.aux:
+                      return SendScreen(
+                        sendType: ChannelType.aux,
+                        channel: widget.channel,
+                        state: mixerState,
+                        datastoreApiInstance: datastoreApiInstance!,
+                      );
+                    case Screen.group:
+                      return SendScreen(
+                        sendType: ChannelType.group,
+                        headerIcon: kGroupIcon,
+                        channel: widget.channel,
+                        state: mixerState,
+                        datastoreApiInstance: datastoreApiInstance!,
+                      );
+                    case Screen.reverb:
+                      return SendScreen(
+                        sendType: ChannelType.reverb,
+                        headerIcon: kReverbIcon,
+                        channel: widget.channel,
+                        state: mixerState,
+                        datastoreApiInstance: datastoreApiInstance!,
+                      );
+                    default:
+                      return MixerScreen(
+                        state: mixerState,
+                        datastoreApiInstance: datastoreApiInstance!,
+                      );
+                  }
                 }
-              }
+            }
           }
-        }
-      },
+        },
+      ),
     );
   }
 }
